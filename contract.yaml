@@ -1,0 +1,162 @@
+metadata:
+  id: urn:cli-greymatter:contract
+  title: GreyMatter
+  description: Search local files by meaning and arrange photos by body pose.
+  long-description: |-
+    Index each file once, then search for a phrase like “a train at night” without reopening the originals. GreyMatter keeps the numerical data in a local SQLite database. Your app supplies file IDs and receives matching IDs, scores or positions.
+
+    PE-Core L/14 336 handles pictures, E5 Base v2 handles text and CLAP HTSAT unfused handles sound. Apple Vision reads text in images and Whisper Small English Q8 transcribes speech. YOLOX-X locates people. ViTPose-H and DWPose estimate 17 body landmarks per person. All seven models are embedded in one offline executable.
+
+    **Supported formats**
+
+    | Input | Content |
+    | --- | --- |
+    | Upsert | Local static images, audio, video and documents, one regular file per call |
+    | Body | Single static image only. Non-image inputs are rejected. |
+    | Candidate IDs | A JSON array of unique strings, or the literal `all` |
+    | Database | A GreyMatter SQLite file managed by this executable |
+  is-public-repo: true
+  tech-stack:
+    - label: C++
+      image: https://img.shields.io/badge/C%2B%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white
+    - label: SQLite
+      image: https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white
+  screenshots-and-previews: []
+  requirements:
+    run:
+      - Apple silicon Mac running macOS 14 or later
+      - About 4.26 GB for the executable, plus space for the index
+    build:
+      - Xcode Command Line Tools, Python 3.12 with pip and venv
+      - Internet access for the first build and at least 20 GB of free space
+  how-to-install: Run `./build.sh` to create `dist/greymatter`. Move that executable anywhere. The build caches [verified inputs](src/models/checksums/inputs.json) in `~/Library/Caches/cli-greymatter`. See [third-party notices](src/tools/NOTICE.txt).
+
+commands:
+  build:
+    description: Build and sign GreyMatter.
+    command: ./build.sh
+  run:
+    description: |-
+      Pass every flag for your operation in the order shown below. Use a stable, nonempty string ID of at most 512 bytes for each file. The database remains independent of the original paths.
+
+      - `upsert` creates the database if missing. It replaces the file's entire record only after successful processing. Disabled features are removed. Document text is embedded automatically. No passage text, transcripts or source files are stored. Animated images are rejected even when body indexing is off. An image with no people is a valid result.
+      - `delete` deletes the indexed data for one ID and leaves the original file alone.
+      - `read` returns database size, file count and counts by feature.
+      - `list` returns one record per indexed ID.
+      - `search` selects the best cosine similarity per file in each requested space. It applies the threshold before merging rankings. A single space returns cosine similarity. Multiple spaces use reciprocal rank fusion. Higher scores appear first.
+      - `sort` orders reliable poses by person count, then by body geometry. People are compared from left to right. Descending order reverses the reliable sequence. Missing or unreliable poses always come last.
+
+      For `search` and `sort`, pass `--ids all` or a path to a JSON file containing IDs such as `["123","456"]`. Missing IDs produce an error before any results. Neither operation opens the original media.
+
+      **Output**
+
+      Each JSON line contains `result` and `error`. Upsert reports the ID, status and counts. Delete confirms the ID. List returns IDs, search returns IDs and scores, and sort returns IDs and one-based positions. Empty result sets produce no rows.
+
+      **Warm worker**
+
+      Start with `--worker true --idle-timeout-seconds 5`. After `ready`, send one request per line. The task ID is separate from the indexed file ID. Wait for `completed` before sending another request. The first request has ten seconds to arrive. Set the idle timeout to zero for a single task.
+
+      ```json
+      {"id":"task-1","options":{"operation":"read","database":"./library.sqlite"}}
+      ```
+
+      **Executable path**
+    command: ./dist/greymatter
+  help:
+    description: Show usage and exit.
+    command: ./dist/greymatter --help
+  describe:
+    description: Print the CLI contract as JSON.
+    command: ./dist/greymatter --describe
+  worker:
+    description: Start a persistent JSON Lines worker with an explicit idle timeout.
+    command: ./dist/greymatter --worker true --idle-timeout-seconds 5
+    options:
+      - name: worker
+        type: boolean
+        allowed-values: [true]
+        description: Start a persistent JSON Lines worker.
+      - &idle-timeout
+        name: idle-timeout-seconds
+        type: integer
+        minimum: 0
+        maximum: 2147483647
+        description: Seconds to keep the worker alive between tasks. Zero releases it after one task.
+  mcp:
+    description: |-
+      Expose upsert, delete, read, list, search and sort over MCP. Only upsert and delete modify the database.
+      The worker starts on demand. Each server handles one call at a time and accepts cancellation.
+      For more than 25 rows, repeat the call with the returned `next_cursor` as `cursor`.
+    command: ./dist/greymatter --mcp --idle-timeout-seconds 5
+    options: [*idle-timeout]
+
+examples:
+  - title: Index a photo including body landmarks
+    command: run
+    arguments:
+      operation: upsert
+      database: ./library.sqlite
+      id: "123"
+      input: ./photo.jpg
+      accuracy: high
+      ocr: false
+      visual: true
+      speech: false
+      sound: false
+      body: true
+  - title: Search all indexed pictures
+    command: run
+    arguments: {operation: search, database: ./library.sqlite, ids: all, phrase: a train at night, visual: true, text: false, sound: false, threshold: 0.25}
+  - title: Order selected photos by pose
+    command: run
+    arguments: {operation: sort, database: ./library.sqlite, ids: ./ids.json, sort-by: pose, sort-direction: asc}
+  - title: Read library statistics
+    command: run
+    arguments: {operation: read, database: ./library.sqlite}
+  - title: List indexed IDs
+    command: run
+    arguments: {operation: list, database: ./library.sqlite}
+  - title: Remove the index entry for one ID
+    command: run
+    arguments: {operation: delete, database: ./library.sqlite, id: "123"}
+  - title: Start a warm worker
+    command: worker
+    check-session: true
+
+options:
+  - name: operation
+    type: string
+    description: Select upsert, delete, read, list, search or sort.
+  - name: database
+    type: file-path
+    description: Path to the persistent GreyMatter SQLite database.
+  - when-operation: upsert
+    options:
+      - &id {name: id, type: string, description: Unique file ID supplied by your application (1 to 512 bytes).}
+      - {name: input, type: file-path, description: One local regular file.}
+      - {name: accuracy, type: string, allowed-values: [low, medium, high, max], description: Media sampling level.}
+      - {name: ocr, type: boolean, description: Index recognized text.}
+      - {name: visual, type: boolean, description: Index pictures and video frames.}
+      - {name: speech, type: boolean, description: Index transcribed English speech.}
+      - {name: sound, type: boolean, description: Index sound and music.}
+      - {name: body, type: boolean, description: Detect body landmarks in a static image.}
+  - when-operation: delete
+    options:
+      - *id
+  - when-operation: read
+    options: []
+  - when-operation: list
+    options: []
+  - when-operation: search
+    options:
+      - &ids {name: ids, type: string, description: All indexed IDs using all or a path to a JSON array of unique string IDs.}
+      - {name: phrase, type: string, description: English search phrase.}
+      - {name: visual, type: boolean, description: Search pictures and video frames.}
+      - {name: text, type: boolean, description: Search documents and recognized or transcribed text.}
+      - {name: sound, type: boolean, description: Search sound and music.}
+      - {name: threshold, type: number, minimum: 0, maximum: 1, description: Minimum cosine similarity before combining search results.}
+  - when-operation: sort
+    options:
+      - *ids
+      - {name: sort-by, type: string, allowed-values: [pose], description: Arrange images by body pose.}
+      - {name: sort-direction, type: string, allowed-values: [asc, desc], description: Use the original or reversed pose sequence.}
